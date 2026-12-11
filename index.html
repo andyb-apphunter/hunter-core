@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f4f7f6">
+<title>Hunter Core</title>
+<style>
+  :root{--bg:#f4f7f6;--card:#fff;--ink:#1f2d2a;--muted:#6b7c78;--accent:#3f8f7f;--good:#3c9a5f;--bad:#c4534a;--line:#e2e9e7}
+  *{box-sizing:border-box}
+  body{margin:0;font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+  main{max-width:640px;margin:0 auto;padding:20px 16px 60px}
+  h1{font-size:24px;margin:8px 0 4px}
+  .sub{color:var(--muted);margin:0 0 18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin:0 0 14px}
+  h2{font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 10px}
+  button{font:inherit;border:0;border-radius:12px;padding:10px 14px;background:var(--accent);color:#fff;cursor:pointer}
+  button.ghost{background:transparent;color:var(--accent);border:1px solid var(--line)}
+  input{font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:12px;width:100%;background:var(--card);color:var(--ink)}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .row input{flex:1;min-width:180px}
+  ul{list-style:none;padding:0;margin:8px 0 0}
+  li{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+  .ok{color:var(--good);font-weight:600}.no{color:var(--bad);font-weight:600}
+  .themes{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .themes button{background:var(--card);color:var(--ink);border:2px solid var(--line)}
+  .themes button.on{border-color:var(--accent)}
+  .check{display:flex;gap:8px;padding:6px 0}
+  small{color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Hunter Core</h1>
+  <p class="sub">Sign-in, invites, themes and a health check for every Hunter app.</p>
+  <div id="app"><div class="card">Loading…</div></div>
+</main>
+<script type="module">
+import { Hunter, CORE_VERSION } from "./core.js";
+const $ = s => document.querySelector(s);
+const h = await Hunter.start({ app: "core", name: "Hunter Core", version: CORE_VERSION, household: true });
+let checks = [];
+
+async function health() {
+  checks = [];
+  const add = (label, ok, note = "") => checks.push({ label, ok, note });
+  add("Signed in with a verified email", !!(h.user && h.user.verified), h.user ? h.user.email : "");
+  add("Allowed to use the apps", h.access === "invited", h.access);
+  try { await h.store("me").set("healthcheck", { at: new Date().toISOString() }); const r = await h.store("me").get("healthcheck"); add("Can save and read your own data", !!r); }
+  catch (e) { add("Can save and read your own data", false, e.code || e.message); }
+  if (h.house) {
+    try { await h.store("house").set("healthcheck", { at: new Date().toISOString() }); add("Can save household data", true, `${h.house.members.length} member(s)`); }
+    catch (e) { add("Can save household data", false, e.code || e.message); }
+  } else add("Household found", false, "none yet");
+  render();
+}
+
+async function render() {
+  const el = $("#app");
+  if (h.access === "signedOut" || !h.user) {
+    el.innerHTML = `<div class="card"><h2>Sign in</h2><button id="g">Sign in with Google</button></div>`;
+    $("#g").onclick = () => h.signInWithGoogle().catch(e => alert(e.message));
+    return;
+  }
+  if (h.access === "denied") {
+    el.innerHTML = `<div class="card"><h2>Not invited yet</h2><p>${h.user.email} isn't on the invite list. Ask Andrew to add you.</p><button class="ghost" id="out">Sign out</button></div>`;
+    $("#out").onclick = () => h.signOut();
+    return;
+  }
+  const t = h.theme;
+  el.innerHTML = `
+    <div class="card"><h2>You</h2><div class="row"><div style="flex:1">${h.user.email}<br><small>Core ${CORE_VERSION}</small></div><button class="ghost" id="out">Sign out</button></div></div>
+    <div class="card"><h2>Health check</h2>${checks.length ? checks.map(c => `<div class="check"><span class="${c.ok ? "ok" : "no"}">${c.ok ? "✓" : "✗"}</span><span>${c.label}${c.note ? ` <small>· ${c.note}</small>` : ""}</span></div>`).join("") : "<small>Running…</small>"}</div>
+    <div class="card"><h2>Theme for all apps</h2><div class="themes">${Object.entries(h.themes).map(([k, v]) => `<button data-t="${k}" class="${k === t ? "on" : ""}" style="background:${v.bg};color:${v.ink}">${v.label}</button>`).join("")}</div></div>
+    <div class="card" id="inv"><h2>Invite list</h2><small>Loading…</small></div>`;
+  $("#out").onclick = () => h.signOut();
+  el.querySelectorAll("[data-t]").forEach(b => b.onclick = async () => { await h.setTheme(b.dataset.t); render(); });
+  renderInvites();
+}
+
+async function renderInvites() {
+  const box = $("#inv"); if (!box) return;
+  const { F, db } = h;
+  try {
+    const snap = await F.getDocs(F.collection(db, "access"));
+    const rows = []; snap.forEach(d => rows.push({ email: d.id, ...d.data() }));
+    box.innerHTML = `<h2>Invite list</h2>
+      <small>You and Caitlin always have access. Add anyone else who should be able to sign in to the apps.</small>
+      <div class="row" style="margin-top:10px"><input id="em" type="email" placeholder="friend@example.com"><button id="add">Add</button></div>
+      <ul>${rows.map(r => `<li><span>${r.email}${r.note ? ` <small>· ${r.note}</small>` : ""}</span><button class="ghost" data-rm="${r.email}">Remove</button></li>`).join("") || "<li><small>No one else yet.</small></li>"}</ul>`;
+    $("#add").onclick = async () => {
+      const em = $("#em").value.trim().toLowerCase(); if (!em || !em.includes("@")) return;
+      await F.setDoc(F.doc(db, "access", em), { added: F.serverTimestamp(), by: h.user.email }); renderInvites();
+    };
+    box.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { if (confirm(`Remove ${b.dataset.rm}? They won't be able to sign in to the apps.`)) { await F.deleteDoc(F.doc(db, "access", b.dataset.rm)); renderInvites(); } });
+  } catch (e) {
+    box.innerHTML = `<h2>Invite list</h2><small>Only Andrew can manage the invite list.</small>`;
+  }
+}
+
+h.onReady(() => { render(); if (h.user && h.access === "invited") health(); });
+</script>
+</body>
+</html>

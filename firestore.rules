@@ -1,0 +1,58 @@
+rules_version = '2';
+// Hunter Apps — one set of rules for every Hunter app (Firebase project: dust-hunter-b1ec3).
+// family(): Andrew (admin) and Caitlin always have access.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null && request.auth.token.email_verified == true; }
+    function me() { return request.auth.token.email.lower(); }
+
+    // You and Caitlin always have access. Andrew (first email) manages the invite list.
+    function family() { return ['a.barker.230@gmail.com', 'caitlinbbarker@gmail.com']; }
+    function isAdmin() { return signedIn() && me() == family()[0]; }
+
+    // Anyone else needs an entry in /access/{their email}, which only you can add.
+    function allowed() {
+      return signedIn() && (me() in family() || exists(/databases/$(database)/documents/access/$(me())));
+    }
+
+    function house(hid) { return get(/databases/$(database)/documents/households/$(hid)).data; }
+    function isMember(hid) { return allowed() && me() in house(hid).members; }
+    function isOwner(hid) { return allowed() && house(hid).owner == request.auth.uid; }
+
+    // Invite list for the apps.
+    match /access/{email} {
+      allow read: if signedIn() && (me() == email || isAdmin());
+      allow write: if isAdmin();
+    }
+
+    // Personal data for every app: users/{uid}/apps/{app}/...
+    match /users/{uid}/{document=**} {
+      allow read, write: if allowed() && request.auth.uid == uid;
+    }
+
+    // Households (Dust, Penny, and Calm's household mode).
+    match /households/{hid} {
+      allow read: if allowed() && me() in resource.data.members;
+      allow create: if allowed()
+        && request.resource.data.owner == request.auth.uid
+        && request.resource.data.members == [me()];
+      allow update: if allowed()
+        && resource.data.owner == request.auth.uid
+        && request.resource.data.owner == resource.data.owner
+        && request.resource.data.members.size() <= 4
+        && me() in request.resource.data.members;
+
+      // Everything inside a household (Dust's data/, and apps/{app}/...) is members-only.
+      match /{sub}/{document=**} {
+        allow read, write: if isMember(hid);
+      }
+    }
+
+    match /invites/{email} {
+      allow read: if signedIn() && me() == email;
+      allow create, update: if isOwner(request.resource.data.hid);
+      allow delete: if isOwner(resource.data.hid);
+    }
+  }
+}
