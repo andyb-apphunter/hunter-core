@@ -143,7 +143,7 @@ async function gymMerge(dev, put) {
     sessions.push({ id, day, date: localDate(+ymd, +hhmm).toISOString(), deload: deload === "1", ex });
     addS++;
   }
-  sessions.sort((a, b) => b.date.localeCompare(a.date));
+  sessions.sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0));
   settings.runs = settings.runs || [];
   for (const f of dev.filter(f => f[0] === "RN")) {
     const [, ymd, hhmm, kind, lng, min, km100, hr, rpe, block, reps] = f.map((x, i) => i ? +x : x);
@@ -175,6 +175,8 @@ async function gymMerge(dev, put) {
     put.push(["RN", ymdOf(d), d.getHours() * 100 + d.getMinutes(), Math.max(0, KINDS.indexOf(r.kind)), r.long ? 1 : 0, r.min || 0, Math.round((r.km || 0) * 100), r.hr || 0, r.rpe || 0, r.block || 0, r.reps || 0].join("\t"));
   }
   put.push(["CAP", settings.easyHr || 0, settings.blockStart ? ymdOf(new Date(settings.blockStart)) : 0].join("\t"));
+  const newest = sessions.find(x => x.id !== "demo" && x.date), lastRun = settings.runs.slice().sort((a, b) => b.at - a.at)[0];
+  say(`Gym: newest workout on your account is ${newest ? new Date(newest.date).toLocaleDateString("en-AU", { day: "numeric", month: "short" }) + " (" + newest.day + ")" : "none"}, newest run ${lastRun ? new Date(lastRun.at).toLocaleDateString("en-AU", { day: "numeric", month: "short" }) : "none"}.`, "muted");
   say(`Gym: ${addS} workout${addS === 1 ? "" : "s"} and ${addR} run${addR === 1 ? "" : "s"} from the device added. The device now has your latest ${Math.min(80, sessions.length)} workouts.`, "ok");
 }
 
@@ -361,7 +363,7 @@ async function dadMerge(dev, put) {
 }
 
 /* ---------- the whole sync ---------- */
-const PAGE_VER = "4";
+const PAGE_VER = "5";
 $("#go").onclick = async () => {
   const btn = $("#go"); btn.disabled = true; $("#log").innerHTML = "";
   const link = new Link();
