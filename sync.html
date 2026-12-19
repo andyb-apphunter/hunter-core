@@ -283,7 +283,7 @@ async function houseMerge(dev, put) {
 }
 
 /* ---------- the whole sync ---------- */
-const PAGE_VER = "2";
+const PAGE_VER = "3";
 $("#go").onclick = async () => {
   const btn = $("#go"); btn.disabled = true; $("#log").innerHTML = "";
   const link = new Link();
@@ -298,6 +298,7 @@ $("#go").onclick = async () => {
       catch (e) { if (tries === 3) throw new Error("The device didn't answer. Check it's on and running Hunter OS 0.8.0 or later (Settings, About)."); }
     }
     say(`Device is running Hunter OS ${hello.split("\t")[1]}.`);
+    if (hello.split("\t")[2]) say(`Device note: ${hello.split("\t")[2]}`, "muted");
     await link.send("GET");
     const dev = await link.until("END", 15000);
     const put = [];
