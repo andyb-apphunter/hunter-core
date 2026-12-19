@@ -123,12 +123,27 @@ async function inbox(habit, date, minutes) {
 
 /* ---------- Gym ---------- */
 const KINDS = ["easy", "tempo", "speed"];
+/* Join two copies of Gym Hunter data: every workout (by id) and run (by time) from both,
+   minus ones deleted on either side. Other settings come from the newer copy. */
+function gymUnion(a, b) {
+  const [nw, ol] = (b.updated || 0) > (a.updated || 0) ? [b, a] : [a, b];
+  const settings = { ...(ol.settings || {}), ...(nw.settings || {}) };
+  const del = new Set([...((a.settings || {}).deleted || []), ...((b.settings || {}).deleted || [])]);
+  const byId = new Map();
+  for (const s of [...(ol.sessions || []), ...(nw.sessions || [])]) if (s && s.id && !del.has(s.id)) byId.set(s.id, s);
+  const runs = new Map();
+  for (const r of [...((ol.settings || {}).runs || []), ...((nw.settings || {}).runs || [])]) if (r && r.at && !del.has("run_" + r.at)) runs.set(r.at, r);
+  settings.runs = [...runs.values()].sort((x, y) => x.at - y.at);
+  settings.deleted = [...del].slice(-500);
+  const sessions = [...byId.values()].sort((x, y) => (Date.parse(y.date) || 0) - (Date.parse(x.date) || 0));
+  return { sessions, settings };
+}
 async function gymMerge(dev, put) {
-  // the newest copy of the app's data: this browser or the account
+  // join every copy we can see (this browser + the account), never dropping a workout or run
   let sessions = lsGet("gh_sessions") || [], settings = lsGet("gh_settings") || {}, updated = +(localStorage.getItem("gh_updated") || 0);
   if (signedIn()) {
     const c = await getDoc("users", uid(), "apps", "gym", "docs", "state");
-    if (c && c.json && (c.updated || 0) > updated) { const j = JSON.parse(c.json); sessions = j.sessions || []; settings = j.settings || {}; }
+    if (c && c.json) { const j = JSON.parse(c.json); ({ sessions, settings } = gymUnion({ sessions, settings, updated }, { sessions: j.sessions || [], settings: j.settings || {}, updated: c.updated || 0 })); }
   }
   let addS = 0, addR = 0;
   for (const f of dev.filter(f => f[0] === "GS")) {
@@ -363,7 +378,7 @@ async function dadMerge(dev, put) {
 }
 
 /* ---------- the whole sync ---------- */
-const PAGE_VER = "5";
+const PAGE_VER = "6";
 $("#go").onclick = async () => {
   const btn = $("#go"); btn.disabled = true; $("#log").innerHTML = "";
   const link = new Link();
