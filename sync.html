@@ -95,8 +95,11 @@ class Link {
     const end = Date.now() + ms;
     while (!this.lines.length) {
       if (Date.now() > end) throw new Error("The device stopped answering. Check the cable and that the device is on.");
-      const r = await Promise.race([this.reader.read(), new Promise(res => setTimeout(() => res({ wait: true }), 500))]);
+      // keep one read waiting; a read that loses the race to the timer must not be thrown away
+      if (!this.pending) this.pending = this.reader.read();
+      const r = await Promise.race([this.pending, new Promise(res => setTimeout(() => res({ wait: true }), 500))]);
       if (r.wait) continue;
+      this.pending = null;
       if (r.done) throw new Error("The device was unplugged.");
       this.buf += this.dec.decode(r.value, { stream: true });
       let i; while ((i = this.buf.indexOf("\n")) >= 0) { const l = this.buf.slice(0, i).replace(/\r$/, ""); this.buf = this.buf.slice(i + 1); if (l) this.lines.push(l); }
@@ -286,8 +289,13 @@ $("#go").onclick = async () => {
   try {
     await link.open();
     say("Connected to the device.");
-    await link.send("HELLO");
-    let hello; for (let i = 0; i < 20 && !(hello || "").startsWith("HUNTER"); i++) hello = await link.line();
+    // ask a few times: the device can miss the first line while its USB port is waking up
+    let hello = "";
+    for (let tries = 0; tries < 4 && !hello.startsWith("HUNTER"); tries++) {
+      await link.send("HELLO");
+      try { for (let i = 0; i < 20 && !hello.startsWith("HUNTER"); i++) hello = await link.line(3000); }
+      catch (e) { if (tries === 3) throw new Error("The device didn't answer. Check it's on and running Hunter OS 0.8.0 or later (Settings, About)."); }
+    }
     say(`Device is running Hunter OS ${hello.split("\t")[1]}.`);
     await link.send("GET");
     const dev = await link.until("END", 15000);
