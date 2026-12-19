@@ -282,8 +282,86 @@ async function houseMerge(dev, put) {
   say(`House: ${n} job${n === 1 ? "" : "s"} done on the device recorded. ${list.length} jobs on the device.`, "ok");
 }
 
+
+/* ---------- Tasks: house jobs plans, house to-dos (Calm Hunter household) and My to-do ---------- */
+const BLK = ["", "am", "pm"];
+async function tasksMerge(dev, put) {
+  const now = Date.now(), today = ymdOf(new Date());
+  const mon = new Date(); mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7));
+  const week = isoDay(ymdOf(mon));
+  let nPlan = 0, nTd = 0, nMt = 0;
+  // house: plans for this week and shared to-dos
+  let todos = {}, plans = {};
+  if (H.house) {
+    const hid = H.house.id;
+    todos = (await getDoc("households", hid, "data", "todos"))?.r || {};
+    plans = (await getDoc("households", hid, "data", "plans-" + week.slice(0, 4)))?.r || {};
+    for (const f of dev.filter(f => f[0] === "PL")) {
+      const [, task, wk, day, block, prio] = f, w = isoDay(+wk), id = w + "|" + task;
+      const rec = { ...(plans[id] || { id, week: w, task, day: null, people: [], extra: false, block: null }) };
+      rec.day = +day < 0 ? null : +day; rec.block = BLK[+block] || null; if (+prio) rec.prio = +prio; rec.u = now;
+      await F().setDoc(fdoc("households", hid, "data", "plans-" + w.slice(0, 4)), { r: { [id]: rec } }, { merge: true });
+      if (w === week) plans[id] = rec; nPlan++;
+    }
+    for (const f of dev.filter(f => f[0] === "TD")) {
+      const [, id, done, plan, block, prio] = f, x = todos[id];
+      if (!x) continue;
+      const rec = { ...x, done: +done ? isoDay(+done) : "", planDay: +plan ? isoDay(+plan) : "", block: BLK[+block] || "", u: now };
+      if (+prio) rec.prio = +prio;
+      await F().setDoc(fdoc("households", hid, "data", "todos"), { r: { [id]: rec } }, { merge: true });
+      todos[id] = rec; nTd++;
+    }
+  }
+  // my to-do (only you see it)
+  const mine = (await getDoc("users", uid(), "apps", "calm", "docs", "todo")) || {};
+  const items = mine.items || [];
+  let changed = false;
+  for (const f of dev.filter(f => f[0] === "MT")) {
+    const [, id, done, plan, block, prio, text] = f;
+    let x = items.find(y => y.id === id);
+    if (!x && id.startsWith("dv")) { x = { id: "t" + (now + items.length).toString(36), t: clean(text).slice(0, 300), done: false, at: now }; items.unshift(x); }
+    if (!x) continue;
+    x.done = !!+done; x.doneAt = x.done ? (x.doneAt || now) : null;
+    if (+prio) x.prio = +prio;
+    x.planDay = +plan ? isoDay(+plan) : ""; x.block = BLK[+block] || "";
+    changed = true; nMt++;
+  }
+  if (changed) await F().setDoc(fdoc("users", uid(), "apps", "calm", "docs", "todo"), { items, updated: now, ...stamp() });
+  // the device's copy: this week's plans, open (and today's done) to-dos
+  put.push("CLR\tTL");
+  for (const p of Object.values(plans)) if (p.week === week && !p.del)
+    put.push(["PL", p.task.slice(0, 23), ymdOf(mon), p.day == null ? -1 : p.day, Math.max(0, BLK.indexOf(p.block || "")), p.prio || 0].join("\t"));
+  const tdOut = Object.values(todos).filter(x => !x.del && (!x.done || dayNum(x.done) === today)).sort((a, b) => (a.prio || 9999) - (b.prio || 9999)).slice(0, 60);
+  for (const x of tdOut)
+    put.push(["TD", x.id.slice(0, 23), clean(x.text).slice(0, 63), x.done ? dayNum(x.done) : 0, x.planDay ? dayNum(x.planDay) : 0, Math.max(0, BLK.indexOf(x.block || "")), x.prio || 0, x.due ? dayNum(x.due) : 0].join("\t"));
+  const mtOut = items.filter(x => !x.done || (x.doneAt && ymdOf(new Date(x.doneAt)) === today)).sort((a, b) => (a.prio || 9999) - (b.prio || 9999)).slice(0, 60);
+  for (const x of mtOut)
+    put.push(["MT", x.id.slice(0, 23), clean(x.t).slice(0, 63), x.done ? ymdOf(new Date(x.doneAt || now)) : 0, x.planDay ? dayNum(x.planDay) : 0, Math.max(0, BLK.indexOf(x.block || "")), x.prio || 0, x.due ? dayNum(x.due) : 0].join("\t"));
+  say(`Tasks: ${nPlan + nTd + nMt} change${nPlan + nTd + nMt === 1 ? "" : "s"} from the device saved. The device now has ${tdOut.length} house to-do${tdOut.length === 1 ? "" : "s"} and ${mtOut.length} of your to-dos.`, "ok");
+}
+
+/* ---------- Time with Dad (Star Hunter, shared with your household) ---------- */
+async function dadMerge(dev, put) {
+  if (!H.house) { say("Time with Dad: no household found, so it's skipped.", "muted"); return; }
+  const hid = H.house.id, doc = await getDoc("households", hid, "apps", "star", "docs", "state");
+  if (!doc || !doc.json) { say("Time with Dad: Star Hunter has no data yet, so the device keeps its own list.", "muted"); return; }
+  const S = JSON.parse(doc.json);
+  S.timeLog = S.timeLog || [];
+  let n = 0;
+  for (const f of dev.filter(f => f[0] === "DL")) {
+    const [, k, act, mins, ymd] = f, d = isoDay(+ymd);
+    if (S.timeLog.some(x => (x.k || "") === k && x.act === act && x.mins === +mins && x.d === d)) continue;
+    S.timeLog.push({ k: k || null, act, mins: +mins, d, from: "device" }); n++;
+  }
+  if (n) { S.updated = Date.now(); await F().setDoc(fdoc("households", hid, "apps", "star", "docs", "state"), { json: JSON.stringify(S), updated: S.updated }); }
+  put.push("CLR\tDA");
+  for (const a of (S.activities || []).slice(0, 15)) put.push(["DA", clean(a).slice(0, 23)].join("\t"));
+  for (const k of (S.kids || []).slice(0, 4)) put.push(["DK", String(k.id).slice(0, 15), clean(k.name).slice(0, 15)].join("\t"));
+  say(`Time with Dad: ${n} session${n === 1 ? "" : "s"} from the device added to Star Hunter.`, "ok");
+}
+
 /* ---------- the whole sync ---------- */
-const PAGE_VER = "3";
+const PAGE_VER = "4";
 $("#go").onclick = async () => {
   const btn = $("#go"); btn.disabled = true; $("#log").innerHTML = "";
   const link = new Link();
@@ -307,7 +385,9 @@ $("#go").onclick = async () => {
       await routinesMerge(dev, put);
       await habitsMerge(dev, put);
       await houseMerge(dev, put);
-    } else say("Routines, Habits, House and Guitar need you to sign in above, so they waited this time.", "muted");
+      await tasksMerge(dev, put);
+      await dadMerge(dev, put);
+    } else say("Routines, Habits, House, Tasks, Time with Dad and Guitar need you to sign in above, so they waited this time.", "muted");
     say("Sending your updates to the device…");
     await link.send(["PUT", ...put, "DONE"]);
     const ok = await link.until("OK", 60000);
